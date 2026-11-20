@@ -1,0 +1,22 @@
+[Unit]
+Description=pihomecontrol: запись RTSP камеры %i (ffmpeg)
+Documentation=file://__APP_DIR__/docs/CAMERAS.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__APP_USER__
+Environment=CAM_ENV=__CAM_DIR__/%i.env
+Environment=CAM_LOG_DIR=/var/log/pihomecontrol
+ExecStart=/usr/bin/env bash __APP_DIR__/tools/cam-recorder.sh
+Restart=always
+RestartSec=15
+# Запись не должна конкурировать с остальными службами за CPU и диск.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStopSec=25
+
+[Install]
+WantedBy=multi-user.target

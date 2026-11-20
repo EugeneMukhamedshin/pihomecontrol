@@ -24,6 +24,14 @@ if [[ ! -f $CONF ]]; then
     exit 1
 fi
 
+# Без этого `source` молча провалится, и дальше будет ложное «не задан RTSP».
+if [[ ! -r $CONF ]]; then
+    printf 'Файл %s не читается пользователем «%s».\n' "$CONF" "$(id -un)" >&2
+    printf 'Выставьте права: sudo chown root:%s %s && sudo chmod 640 %s\n' \
+        "${CAM_APP_USER:-camrec}" "$CONF" "$CONF" >&2
+    exit 1
+fi
+
 set -a
 # shellcheck source=/dev/null
 . "$CONF"
@@ -53,7 +61,14 @@ if grep -q $'\r' "$CONF" 2>/dev/null; then
     printf 'Исправьте на Pi: sed -i "s/\r$//" %s\n' "$CONF" >&2
 fi
 
-LOG_FILE=$CAM_LOG_DIR/cam-recorder.log
+# В мультикамерном режиме у каждой камеры свой лог: иначе четыре рекордера
+# пишут в один файл и разобраться в нём невозможно.
+LOG_SUFFIX=
+if [[ $CONF == */cameras/*.env ]]; then
+    LOG_SUFFIX=-$(basename "$CONF" .env)
+fi
+
+LOG_FILE=$CAM_LOG_DIR/cam-recorder$LOG_SUFFIX.log
 mkdir -p "$CAM_OUT_DIR" "$CAM_LOG_DIR" 2>/dev/null
 
 # Лог не должен расти бесконечно: перед стартом старый уезжает в .log.1.
@@ -69,7 +84,9 @@ log() {
 }
 
 # Пароль камеры не должен попадать в лог и в вывод --print-cmd.
-RTSP_DISPLAY=$(printf '%s' "$CAM_RTSP_URL" | sed -E 's#(rtsp://[^:/@]+:)[^@]*@#\1***@#')
+# Две формы: обычная user:pass@host и «XM-подобная» ...&password=...&...
+RTSP_DISPLAY=$(printf '%s' "$CAM_RTSP_URL" \
+    | sed -E 's#(rtsp://[^:/@]+:)[^@]*@#\1***@#; s#([&?]password=)[^&]*#\1***#g')
 
 # Имя флага таймаута зависит от версии ffmpeg: в новых -timeout, в старых
 # (Debian bullseye) -stimeout. Наличие проверяем по справке демуксера.

@@ -18,6 +18,13 @@ if [[ ! -f $CONF ]]; then
     exit 1
 fi
 
+if [[ ! -r $CONF ]]; then
+    printf 'Файл %s не читается пользователем «%s».\n' "$CONF" "$(id -un)" >&2
+    printf 'Выставьте права: sudo chown root:%s %s && sudo chmod 640 %s\n' \
+        "${CAM_APP_USER:-camrec}" "$CONF" "$CONF" >&2
+    exit 1
+fi
+
 set -a
 # shellcheck source=/dev/null
 . "$CONF"
@@ -26,6 +33,15 @@ set +a
 CAM_OUT_DIR=${CAM_OUT_DIR:-/mnt/usb/cam}
 CAM_SEGMENT_SECONDS=${CAM_SEGMENT_SECONDS:-300}
 CAM_LOG_DIR=${CAM_LOG_DIR:-$BASE_DIR/data}
+
+# Мультикамерный режим: камера задана файлом /etc/pihomecontrol/cameras/<id>.env,
+# юниты называются cam-recorder@<id> и cam-upload@<id>.
+INSTANCE=
+if [[ -z ${CAM_INSTANCE:-} && $CONF == */cameras/*.env ]]; then
+    INSTANCE=$(basename "$CONF" .env)
+fi
+RECORDER_UNIT=${INSTANCE:+cam-recorder@$INSTANCE}
+UPLOAD_UNIT=${INSTANCE:+cam-upload@$INSTANCE}
 
 problems=0
 FAIL='НЕ РАБОТАЕТ'
@@ -51,6 +67,17 @@ human_age() {
         printf '%s мин' "$(( seconds / 60 ))"
     else
         printf '%s ч %s мин' "$(( seconds / 3600 ))" "$(( (seconds % 3600) / 60 ))"
+    fi
+}
+
+# rclone настраивается под служебным пользователем (у него свой rclone.conf),
+# поэтому из-под root спрашиваем его же глазами, иначе remote «не найден».
+APP_USER=${CAM_APP_USER:-camrec}
+rclone_as() {
+    if (( EUID == 0 )) && id "$APP_USER" >/dev/null 2>&1; then
+        sudo -u "$APP_USER" -H rclone "$@"
+    else
+        rclone "$@"
     fi
 }
 
@@ -81,18 +108,19 @@ file_age() {
 }
 
 printf '== Камера ==\n'
-printf '  RTSP:      %s\n' "$(printf '%s' "${CAM_RTSP_URL:-}" | sed -E 's#(rtsp://[^:/@]+:)[^@]*@#\1***@#')"
+[[ -n $INSTANCE ]] && printf '  ID:        %s (%s)\n' "$INSTANCE" "${CAM_NAME:-без имени}"
+printf '  RTSP:      %s\n' "$(printf '%s' "${CAM_RTSP_URL:-}" | sed -E 's#(rtsp://[^:/@]+:)[^@]*@#\1***@#; s#([&?]password=)[^&]*#\1***#g')"
 printf '  Буфер:     %s\n' "$CAM_OUT_DIR"
 printf '  Облако:    %s\n' "${CAM_REMOTE:-не задан}"
 
 printf '\n== Процессы ==\n'
-if state=$(unit_state cam-recorder cam-recorder.sh); then
+if state=$(unit_state "${RECORDER_UNIT:-cam-recorder}" cam-recorder.sh); then
     printf '  Рекордер:  %s\n' "$state"
 else
     printf '  Рекордер:  %s\n' "$state"
     warn 'запись не идёт: рекордер не запущен'
 fi
-if state=$(unit_state cam-upload cam-upload.sh); then
+if state=$(unit_state "${UPLOAD_UNIT:-cam-upload}" cam-upload.sh); then
     printf '  Заливка:   %s\n' "$state"
 else
     printf '  Заливка:   %s\n' "$state"
@@ -131,12 +159,13 @@ fi
 
 printf '\n== Облако ==\n'
 if command -v rclone >/dev/null 2>&1; then
-    if summary=$(rclone size "$CAM_REMOTE" 2>/dev/null); then
+    if summary=$(rclone_as size "$CAM_REMOTE" 2>/dev/null); then
         printf '%s\n' "$summary" | sed 's/^/  /'
         printf '  Свежие файлы:\n'
-        rclone lsl "$CAM_REMOTE" --max-depth 1 2>/dev/null | sort -k2,3 | tail -n 3 | sed 's/^/    /'
+        rclone_as lsl "$CAM_REMOTE" --max-depth 1 2>/dev/null | sort -k2,3 | tail -n 3 | sed 's/^/    /'
     else
-        printf '  не удалось получить список: проверьте rclone lsd %s и сеть\n' "$CAM_REMOTE"
+        printf '  нет ответа: каталог ещё не создан (заливок не было) либо rclone/сеть недоступны\n'
+        printf '  проверьте вручную: rclone lsd %s\n' "$CAM_REMOTE"
         warn "rclone не отвечает для $CAM_REMOTE"
     fi
 else
@@ -145,7 +174,9 @@ else
 fi
 
 printf '\n== Логи (%s) ==\n' "$CAM_LOG_DIR"
-for name in cam-recorder.log cam-upload.log; do
+LOG_SUFFIX=
+[[ -n $INSTANCE ]] && LOG_SUFFIX=-$INSTANCE
+for name in "cam-recorder$LOG_SUFFIX.log" "cam-upload$LOG_SUFFIX.log"; do
     file=$CAM_LOG_DIR/$name
     if [[ -f $file ]]; then
         printf '  %s:\n' "$name"

@@ -143,3 +143,11 @@ config/camera.env
 
 # Настройки сервиса: порт и пароль для входа
 config/pihomecontrol.env
+
+# Ключи локальной автоматизации (ssh-доступ к серверу камер)
+.secrets/
+.ssh/
+
+# Local automation keys (ssh access to camera server)
+.secrets/
+.ssh/

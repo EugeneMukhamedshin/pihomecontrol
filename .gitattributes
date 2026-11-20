@@ -1,0 +1,9 @@
+# В репозитории и в рабочем каталоге — только LF.
+# У разработки Windows-хост, а исполняется всё на Linux: при core.autocrlf=true
+# bash-скрипт с CRLF падает на "#!/bin/bash\r: bad interpreter", а юнит
+# systemd не разбирает директивы с \r в конце строки.
+*.sh       text eol=lf
+*.service  text eol=lf
+*.conf     text eol=lf
+*.example  text eol=lf
+*.md       text eol=lf

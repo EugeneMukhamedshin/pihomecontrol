@@ -1,0 +1,22 @@
+[Unit]
+Description=pihomecontrol: заливка сегментов камеры %i в облако (rclone)
+Documentation=file://__APP_DIR__/docs/CAMERAS.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__APP_USER__
+Environment=CAM_ENV=__CAM_DIR__/%i.env
+Environment=CAM_LOG_DIR=/var/log/pihomecontrol
+ExecStart=/usr/bin/env bash __APP_DIR__/tools/cam-upload.sh
+# Заливка не должна вытеснять запись: она и так вторична.
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+Restart=on-failure
+RestartSec=60
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
