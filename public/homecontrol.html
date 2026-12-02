@@ -476,6 +476,13 @@
                 grid-template-columns: repeat(3, 1fr);
             }
         }
+        .tabs { display: flex; gap: 8px; margin: 0 0 16px; }
+        .tab { flex: 1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
+        .tab.is-active { border-color: var(--accent); background: var(--accent-weak); color: var(--accent); font-weight: 600; }
+        .pane.is-hidden { display: none; }
+        .cam-view { margin-top: 14px; }
+        .cam-view video { display: block; width: 100%; max-height: 70vh; border-radius: 10px; background: #000; }
+        .cam-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; }
     </style>
 </head>
 <body>
@@ -496,6 +503,12 @@
             </div>
         </header>
 
+        <nav class="tabs" role="tablist">
+            <button type="button" class="tab is-active" id="tabHeat" role="tab" aria-selected="true">Отопление</button>
+            <button type="button" class="tab" id="tabCams" role="tab" aria-selected="false">Камеры</button>
+        </nav>
+
+        <div class="pane" id="paneHeat">
         <section class="card hero">
             <div class="hero-temp">
                 <span id="currentTemp">—</span><span class="unit">°C</span>
@@ -527,10 +540,29 @@
 
             <div id="devicesContainer"></div>
         </section>
+        </div>
+
+        <div class="pane is-hidden" id="paneCams">
+            <section class="card">
+                <div class="card-head">
+                    <h2>Камеры</h2>
+                </div>
+                <div class="pills" id="camPills"></div>
+                <div class="cam-view is-hidden" id="camView">
+                    <video id="camVideo" controls playsinline muted preload="none"></video>
+                    <div class="cam-bar">
+                        <span class="hint" id="camStatus">—</span>
+                        <button type="button" class="step" id="camStop">Стоп</button>
+                    </div>
+                </div>
+                <p class="hint" id="camHint">Выберите камеру. Поток открывается по требованию: первые секунды — подключение, через минуту без зрителей камера отключается.</p>
+            </section>
+        </div>
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+    <script src="/hls.js"></script>
     <script src="/socket.io/socket.io.js"></script>
     <script>
         (function () {
@@ -863,6 +895,91 @@
             }, 3000);
 
             renderHero();
+        })();
+    </script>
+    <script>
+        (function () {
+            "use strict";
+            var pills = document.getElementById("camPills");
+            var view = document.getElementById("camView");
+            var video = document.getElementById("camVideo");
+            var status = document.getElementById("camStatus");
+            var hint = document.getElementById("camHint");
+            var stopBtn = document.getElementById("camStop");
+            var tabHeat = document.getElementById("tabHeat");
+            var tabCams = document.getElementById("tabCams");
+            var paneHeat = document.getElementById("paneHeat");
+            var paneCams = document.getElementById("paneCams");
+            var player = null;
+
+            function stop() {
+                if (player) { try { player.destroy(); } catch (e) { /* уже нет */ } player = null; }
+                video.pause();
+                video.removeAttribute("src");
+                video.load();
+                view.classList.add("is-hidden");
+                status.textContent = "—";
+            }
+
+            function play(id, name) {
+                stop();
+                view.classList.remove("is-hidden");
+                status.textContent = "подключение…";
+                var src = "/cam/" + id + "/index.m3u8";
+                if (window.Hls && window.Hls.isSupported()) {
+                    player = new window.Hls({ maxBufferLength: 6 });
+                    player.on(window.Hls.Events.ERROR, function (_e, data) {
+                        if (data && data.fatal) { status.textContent = "ошибка потока"; stop(); }
+                    });
+                    player.on(window.Hls.Events.MANIFEST_PARSED, function () {
+                        status.textContent = name;
+                        video.play().catch(function () { /* автозапуск запрещён */ });
+                    });
+                    player.loadSource(src);
+                    player.attachMedia(video);
+                } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+                    video.src = src;
+                    video.play().catch(function () { /* автозапуск запрещён */ });
+                    status.textContent = name;
+                } else {
+                    status.textContent = "браузер не умеет HLS";
+                }
+            }
+
+            function loadList() {
+                if (pills.dataset.loaded === "1") { return; }
+                fetch("/cameras", { headers: { "Accept": "application/json" } })
+                    .then(function (r) { if (!r.ok) { throw new Error("HTTP " + r.status); } return r.json(); })
+                    .then(function (data) {
+                        var list = (data && data.cameras) || [];
+                        pills.innerHTML = "";
+                        if (!list.length) { hint.textContent = "Камеры не настроены."; return; }
+                        list.forEach(function (cam) {
+                            var b = document.createElement("button");
+                            b.type = "button";
+                            b.className = "pill";
+                            b.textContent = cam.name;
+                            b.addEventListener("click", function () { play(cam.id, cam.name); });
+                            pills.appendChild(b);
+                        });
+                        pills.dataset.loaded = "1";
+                    })
+                    .catch(function () { hint.textContent = "Не удалось получить список камер."; });
+            }
+
+            function setTab(heat) {
+                tabHeat.classList.toggle("is-active", heat);
+                tabCams.classList.toggle("is-active", !heat);
+                tabHeat.setAttribute("aria-selected", String(heat));
+                tabCams.setAttribute("aria-selected", String(!heat));
+                paneHeat.classList.toggle("is-hidden", !heat);
+                paneCams.classList.toggle("is-hidden", heat);
+                if (heat) { stop(); } else { loadList(); }
+            }
+
+            tabHeat.addEventListener("click", function () { setTab(true); });
+            tabCams.addEventListener("click", function () { setTab(false); });
+            stopBtn.addEventListener("click", stop);
         })();
     </script>
 </body>

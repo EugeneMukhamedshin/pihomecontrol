@@ -20,6 +20,7 @@ var io = require("socket.io")(http); //require socket.io module and pass the htt
 const hardware = require("./lib/hardware");
 const { SwitchGroup } = require("./lib/switches");
 const { createAuth } = require("./lib/auth");
+const { create: createCameras } = require("./lib/cameras");
 var dateFormat = require("dateformat");
 
 // Серво мощности котла (GPIO22) — необязательная часть. Если pigpio
@@ -126,6 +127,13 @@ initServo();
 const auth = createAuth({
     file: __dirname + "/auth.json",
     log: log
+});
+
+// Камеры: список путей mediamtx и прокси HLS через приложение.
+// Настройки — в config/pihomecontrol.env (CAMERAS_BASE_URL, CAMERAS).
+const cameras = createCameras({
+    baseUrl: process.env.CAMERAS_BASE_URL,
+    list: process.env.CAMERAS
 });
 
 // config
@@ -393,6 +401,28 @@ async function handleRequest(req, res) {
         return res.end();
     }
 
+    // Локальный hls.js: интерфейс должен работать без интернета и через
+    // тоннель, поэтому библиотека лежит рядом со страницей, а не на CDN.
+    if (pathname === "/hls.js") {
+        if (method !== "GET" && method !== "HEAD") {
+            return methodNotAllowed(res, "GET, HEAD");
+        }
+        let script;
+        try {
+            script = await fs.promises.readFile(`${PUBLIC_DIR}/hls.js`);
+        } catch (err) {
+            logError("Не удалось прочитать public/hls.js", err);
+            res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+            return res.end("404 Not Found");
+        }
+        res.writeHead(200, {
+            "Content-Type": "application/javascript; charset=utf-8",
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff"
+        });
+        return res.end(method === "HEAD" ? undefined : script);
+    }
+
     if (pathname === "/" || pathname === "/index.html" || pathname === "/homecontrol.html") {
         if (method !== "GET" && method !== "HEAD") {
             return methodNotAllowed(res, "GET, HEAD");
@@ -401,6 +431,45 @@ async function handleRequest(req, res) {
             return redirect(res, "/login");
         }
         return sendPage(req, res, "homecontrol.html");
+    }
+
+    // Список камер для вкладки. Отдаём только имена путей mediamtx: адреса
+    // камер и пароли остаются на регистраторе.
+    if (pathname === "/cameras") {
+        if (method !== "GET" && method !== "HEAD") {
+            return methodNotAllowed(res, "GET, HEAD");
+        }
+        if (!auth.isAuthenticated(req)) {
+            res.writeHead(401, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+            return res.end(JSON.stringify({ error: "E_UNAUTHORIZED" }));
+        }
+        const body = JSON.stringify({ cameras: cameras.snapshot(), enabled: cameras.enabled() });
+        res.writeHead(200, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff"
+        });
+        return res.end(method === "HEAD" ? undefined : body);
+    }
+
+    // /cam/<путь>/<файл HLS> → mediamtx на регистраторе.
+    if (pathname.indexOf("/cam/") === 0) {
+        if (method !== "GET" && method !== "HEAD") {
+            return methodNotAllowed(res, "GET, HEAD");
+        }
+        if (!auth.isAuthenticated(req)) {
+            res.writeHead(401, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+            return res.end("401 Unauthorized");
+        }
+        const rest = pathname.slice("/cam/".length);
+        const slash = rest.indexOf("/");
+        const camId = slash === -1 ? rest : rest.slice(0, slash);
+        const camRest = slash === -1 ? "" : rest.slice(slash + 1);
+        if (!camId || !camRest) {
+            res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+            return res.end("404 Not Found");
+        }
+        return cameras.proxy(req, res, camId, camRest);
     }
 
     // Остальное — 404. Клиент socket.io (/socket.io/socket.io.js) отдаёт сам
