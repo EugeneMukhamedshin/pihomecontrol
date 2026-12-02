@@ -1,0 +1,62 @@
+# Ретранслятор камер: одна сессия к камере, много зрителей.
+#
+# mediamtx тянет RTSP с камеры и раздаёт его по RTSP (:8554) и HLS (:8888).
+# Перекодирования нет — только копирование пакетов, поэтому процесс дешёвый.
+#
+# Зачем: камеры держат несколько сессий, но каждая новая — это лишняя нагрузка
+# и риск попасть под антифлуд при частых переподключениях. Через ретранслятор
+# камера видит одно соединение на поток, а зрителей может быть сколько угодно.
+#
+# Пути:
+#   <cam>_sub  — младший поток, тянется постоянно: из него пишет рекордер;
+#   <cam>_main — основной поток, sourceOnDemand: подключение к камере
+#                поднимается только когда есть зритель и гаснет через 60 с.
+#
+# Пароли камер лежат в этом файле, поэтому права: 640 root:camrec.
+# В git попадает только этот шаблон.
+
+logLevel: info
+logDestinations: [stdout]
+
+rtsp: yes
+rtspAddress: :8554
+rtspTransports: [tcp]
+
+hls: yes
+hlsAddress: :8888
+# Сегменты HLS — в память, флеш-накопитель не трогаем.
+hlsDirectory: /dev/shm/mediamtx-hls
+hlsSegmentDuration: 2s
+hlsSegmentCount: 7
+hlsAlwaysRemux: no
+
+webrtc: no
+moq: no
+rtmp: no
+srt: no
+api: no
+
+pathDefaults:
+  # Подключаться к камере только при наличии зрителя. Для _sub это значит,
+  # что поток поднимается, когда стартует рекордер, и гаснет вместе с ним.
+  sourceOnDemand: yes
+  sourceOnDemandCloseAfter: 60s
+  rtspTransport: tcp
+
+paths:
+  # Tapo: stream1 — 2K, stream2 — 640x360. Пароль в файле cam1.pass.
+  cam1_sub:
+    source: "rtsp://user:password@192.168.1.43:554/stream2"
+  cam1_main:
+    source: "rtsp://user:password@192.168.1.43:554/stream1"
+
+  # Проводные XM-камеры: stream=0 — основной, stream=1 — младший.
+  cam2_sub:
+    source: "rtsp://192.168.1.41/user=admin&password=&channel=1&stream=1.sdp"
+  cam2_main:
+    source: "rtsp://192.168.1.41/user=admin&password=&channel=1&stream=0.sdp"
+
+  cam3_sub:
+    source: "rtsp://192.168.1.44/user=admin&password=&channel=1&stream=1.sdp"
+  cam3_main:
+    source: "rtsp://192.168.1.44/user=admin&password=&channel=1&stream=0.sdp"
