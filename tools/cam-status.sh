@@ -43,6 +43,9 @@ fi
 RECORDER_UNIT=${INSTANCE:+cam-recorder@$INSTANCE}
 UPLOAD_UNIT=${INSTANCE:+cam-upload@$INSTANCE}
 
+# shellcheck source=tools/lib/rtsp.sh
+. "$SCRIPT_DIR/lib/rtsp.sh"
+
 problems=0
 FAIL='НЕ РАБОТАЕТ'
 warn() {
@@ -109,7 +112,8 @@ file_age() {
 
 printf '== Камера ==\n'
 [[ -n $INSTANCE ]] && printf '  ID:        %s (%s)\n' "$INSTANCE" "${CAM_NAME:-без имени}"
-printf '  RTSP:      %s\n' "$(printf '%s' "${CAM_RTSP_URL:-}" | sed -E 's#(rtsp://[^:/@]+:)[^@]*@#\1***@#; s#([&?]password=)[^&]*#\1***#g')"
+printf '  RTSP:      %s\n' "$(rtsp_url_mask)"
+[[ -n ${CAM_RTSP_PASSWORD_FILE:-} ]] && printf '  Пароль:    из файла %s\n' "$CAM_RTSP_PASSWORD_FILE"
 printf '  Буфер:     %s\n' "$CAM_OUT_DIR"
 printf '  Облако:    %s\n' "${CAM_REMOTE:-не задан}"
 

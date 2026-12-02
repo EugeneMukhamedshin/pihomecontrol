@@ -67,6 +67,22 @@ if ! sudo -u "$APP_USER" rclone listremotes 2>/dev/null | grep -qxF "${remote_na
     exit 1
 fi
 
+# Пароль отдельным файлом: юнит работает под $APP_USER, значит читать файл
+# должен он, а не root. Права выставляются здесь же.
+if [[ -n ${CAM_RTSP_PASSWORD_FILE:-} ]]; then
+    if [[ ! -f $CAM_RTSP_PASSWORD_FILE ]]; then
+        printf 'Нет файла пароля: %s\n' "$CAM_RTSP_PASSWORD_FILE" >&2
+        exit 1
+    fi
+    chown "root:$APP_USER" "$CAM_RTSP_PASSWORD_FILE" 2>/dev/null || true
+    chmod 440 "$CAM_RTSP_PASSWORD_FILE"
+    if ! sudo -u "$APP_USER" test -r "$CAM_RTSP_PASSWORD_FILE"; then
+        printf 'Файл пароля не читается пользователем «%s»: %s\n' \
+            "$APP_USER" "$CAM_RTSP_PASSWORD_FILE" >&2
+        exit 1
+    fi
+fi
+
 mkdir -p "$CAM_OUT_DIR" "$CAM_LOG_DIR"
 chown -R "$APP_USER" "$CAM_OUT_DIR" "$CAM_LOG_DIR"
 

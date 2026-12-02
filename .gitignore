@@ -141,6 +141,14 @@ auth.json.tmp
 # Настройки камеры: в них пароль от RTSP
 config/camera.env
 
+# Настройки камер сервера-регистратора и пароли камер (только шаблоны в git)
+config/cameras/*.env
+!config/cameras/*.env.example
+*.pass
+
+# Черновики и временные скрипты
+.tmp/
+
 # Настройки сервиса: порт и пароль для входа
 config/pihomecontrol.env
 

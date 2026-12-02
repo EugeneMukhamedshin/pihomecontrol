@@ -45,10 +45,24 @@ CAM_AUDIO=${CAM_AUDIO:-aac}
 CAM_MOVFLAGS=${CAM_MOVFLAGS-+frag_keyframe+empty_moov}
 CAM_LOG_DIR=${CAM_LOG_DIR:-$BASE_DIR/data}
 
+# Роллаут: когда свободного места меньше CAM_MIN_FREE_GB, запись не встаёт на
+# паузу, а удаляет самые старые сегменты, пока не освободится CAM_ROLL_TARGET_GB.
+# Удаляются только файлы старше CAM_ROLL_MAX_AGE_MIN минут — те, что уже должны
+# были уехать в облако; свежий буфер не трогаем.
+CAM_ROLL_TARGET_GB=${CAM_ROLL_TARGET_GB:-$(( CAM_MIN_FREE_GB + 2 ))}
+CAM_ROLL_MAX_AGE_MIN=${CAM_ROLL_MAX_AGE_MIN:-10}
+
+# shellcheck source=tools/lib/rtsp.sh
+. "$SCRIPT_DIR/lib/rtsp.sh"
+
 if [[ -z ${CAM_RTSP_URL:-} ]]; then
     printf 'В %s не задан CAM_RTSP_URL\n' "$CONF" >&2
     exit 1
 fi
+
+# Пароль подставляется из CAM_RTSP_PASSWORD_FILE (или CAM_RTSP_PASSWORD):
+# в env-файле и в репозитории его нет. Ошибка здесь — не стартуем.
+CAM_RTSP_URL_FULL=$(rtsp_url) || exit 1
 
 if ! command -v ffmpeg >/dev/null 2>&1; then
     printf 'ffmpeg не найден. Установите: sudo apt install ffmpeg\n' >&2
@@ -84,9 +98,8 @@ log() {
 }
 
 # Пароль камеры не должен попадать в лог и в вывод --print-cmd.
-# Две формы: обычная user:pass@host и «XM-подобная» ...&password=...&...
-RTSP_DISPLAY=$(printf '%s' "$CAM_RTSP_URL" \
-    | sed -E 's#(rtsp://[^:/@]+:)[^@]*@#\1***@#; s#([&?]password=)[^&]*#\1***#g')
+# Маскирование — в tools/lib/rtsp.sh (две формы: user:pass@host и &password=).
+RTSP_DISPLAY=$(rtsp_url_mask)
 
 # Имя флага таймаута зависит от версии ffmpeg: в новых -timeout, в старых
 # (Debian bullseye) -stimeout. Наличие проверяем по справке демуксера.
@@ -104,7 +117,7 @@ FFMPEG_ARGS=(
     -loglevel warning
     -rtsp_transport tcp
     "${RTSP_TIMEOUT[@]}"
-    -i "$CAM_RTSP_URL"
+    -i "$CAM_RTSP_URL_FULL"
     -map 0:v:0
     -c:v copy
     -f segment
@@ -135,7 +148,7 @@ FFMPEG_ARGS+=("$CAM_OUT_DIR/%Y%m%d_%H%M%S.mp4")
 if [[ ${1:-} == --print-cmd ]]; then
     printf '%q ' ffmpeg
     for arg in "${FFMPEG_ARGS[@]}"; do
-        if [[ $arg == "$CAM_RTSP_URL" ]]; then
+        if [[ $arg == "$CAM_RTSP_URL_FULL" ]]; then
             arg=$RTSP_DISPLAY
         fi
         printf '%q ' "$arg"
@@ -154,6 +167,39 @@ has_space() {
     # Не смогли измерить — не мешаем записи, пусть разбирается ffmpeg.
     [[ -z $kb ]] && return 0
     (( kb >= CAM_MIN_FREE_GB * 1024 * 1024 ))
+}
+
+# Самый старый сегмент, который уже не жалко: старше CAM_ROLL_MAX_AGE_MIN.
+oldest_rollable() {
+    find "$CAM_OUT_DIR" -maxdepth 1 -type f -name '*.mp4' \
+        -mmin +"$CAM_ROLL_MAX_AGE_MIN" -printf '%T@ %p\n' 2>/dev/null \
+        | sort -n | head -n 1 | cut -d' ' -f2-
+}
+
+roll_to_free() {
+    local target_kb=$(( $1 * 1024 * 1024 ))
+    local removed=0 f kb
+    while :; do
+        kb=$(free_kb)
+        [[ -z $kb ]] && break
+        (( kb < target_kb )) || break
+        f=$(oldest_rollable)
+        [[ -n $f ]] || break
+        rm -f -- "$f" || break
+        removed=$((removed + 1))
+        log "роллаут: удалён $(basename "$f")"
+    done
+    (( removed > 0 )) && log "роллаут: освобождено файлов — $removed"
+    return 0
+}
+
+roll_if_needed() {
+    local kb
+    kb=$(free_kb)
+    [[ -z $kb ]] && return 0
+    (( kb < CAM_MIN_FREE_GB * 1024 * 1024 )) || return 0
+    log "свободно $(( kb / 1024 / 1024 )) ГиБ (< ${CAM_MIN_FREE_GB}) — удаляю старые сегменты"
+    roll_to_free "$CAM_ROLL_TARGET_GB"
 }
 
 # Есть ли сегмент, в который писали последние N секунд.
@@ -186,6 +232,9 @@ kill_proc() {
 watchdog() {
     local started=$SECONDS
     while sleep 15; do
+        # Пока идёт запись, место кончается незаметно для основного цикла:
+        # он заблокирован на ожидании ffmpeg, поэтому роллаут живёт здесь.
+        roll_if_needed
         (( SECONDS - started > CAM_STALL_SECONDS )) || continue
         if ! recent_segment "$CAM_STALL_SECONDS"; then
             log "сторож: за ${CAM_STALL_SECONDS} с нет новых данных, перезапускаю ffmpeg"
@@ -224,9 +273,12 @@ log "старт записи: $RTSP_DISPLAY -> $CAM_OUT_DIR (сегмент ${CA
 
 while :; do
     if ! has_space; then
-        log "на $CAM_OUT_DIR меньше ${CAM_MIN_FREE_GB} ГиБ свободно, запись на паузе"
-        sleep 60
-        continue
+        roll_if_needed
+        if ! has_space; then
+            log "на $CAM_OUT_DIR меньше ${CAM_MIN_FREE_GB} ГиБ свободно, а удалять уже нечего — пауза"
+            sleep 60
+            continue
+        fi
     fi
 
     start_stream

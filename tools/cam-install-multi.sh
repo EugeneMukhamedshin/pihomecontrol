@@ -67,6 +67,20 @@ for conf in "${confs[@]}"; do
         [[ -n ${CAM_OUT_DIR:-} ]] || die "$conf: не задан CAM_OUT_DIR"
         [[ -n ${CAM_REMOTE:-} ]] || die "$conf: не задан CAM_REMOTE"
 
+        # Пароль отдельным файлом: юнит работает под $APP_USER, значит читать
+        # файл должен он, а не root. 440 root:$APP_USER — читают только они двое.
+        if [[ -n ${CAM_RTSP_PASSWORD_FILE:-} ]]; then
+            [[ -f $CAM_RTSP_PASSWORD_FILE ]] \
+                || die "$conf: нет файла пароля $CAM_RTSP_PASSWORD_FILE"
+            chown "root:$APP_USER" "$CAM_RTSP_PASSWORD_FILE" 2>/dev/null \
+                || chown "root:$(id -gn "$APP_USER")" "$CAM_RTSP_PASSWORD_FILE"
+            chmod 440 "$CAM_RTSP_PASSWORD_FILE"
+            sudo -u "$APP_USER" test -r "$CAM_RTSP_PASSWORD_FILE" \
+                || die "$conf: файл пароля не читается пользователем $APP_USER"
+            [[ -s $CAM_RTSP_PASSWORD_FILE ]] \
+                || die "$conf: файл пароля пуст: $CAM_RTSP_PASSWORD_FILE"
+        fi
+
         remote=${CAM_REMOTE%%:*}
         if ! sudo -u "$APP_USER" -H rclone listremotes 2>/dev/null | grep -qxF "${remote}:"; then
             printf 'У пользователя %s нет remote «%s:».\n' "$APP_USER" "$remote" >&2
