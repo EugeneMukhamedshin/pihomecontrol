@@ -129,6 +129,18 @@ git checkout <commit>
 bash tools/deploy.sh --no-pull
 ```
 
+### Админка роутера из VPN
+
+Pi одновременно в домашнем VPN `10.14.0.0/24` и в дачной сети
+`192.168.1.0/24`, поэтому через неё можно открывать `192.168.1.1` из VPN.
+Порт — `8080`, чтобы не занимать `80` у приложения:
+
+```bash
+sudo bash tools/install-router-proxy.sh
+```
+
+Схема, проверка и откат — в [`docs/ROUTER-PROXY.md`](docs/ROUTER-PROXY.md).
+
 ### Переменные окружения
 
 При запуске через systemd переменные берутся из `config/pihomecontrol.env`
